@@ -331,19 +331,30 @@ int tmc_raw_read_async_result(char *msg, __u32 max_len, __u32 *received)
 	 */
 	data.transfer_size = BULKSIZE;
 	data.flags = USBTMC_FLAG_ASYNC; /* async */
+
 	retval = ioctl(fd,USBTMC_IOCTL_READ, &data);
 	if (retval < 0) {
+		printf("tmc_raw_read_async_result USBTMC_IOCTL_READ failed : retval=%d\n", retval);
+		goto exit;
+	}
+
+	if (data.transferred == 0) {
+		printf("tmc_raw_read_async_result: zlp, retval = %d\n", retval);
+		ioctl(fd,USBTMC_IOCTL_CLEANUP_IO);
+		retval = -EAGAIN;
 		goto exit;
 	}
 
 	if (data.transferred < HEADER_SIZE) {
 		retval = -EPROTO;
+		printf("tmc_raw_read_async_result data.transferred = %d, retval=%d\n", data.transferred, retval);
 		goto exit;
 	}
 	data.transferred -= HEADER_SIZE;
 
 	if (buf[0] != 2) {
 		retval = -EPROTO; /* response out of order */
+		printf("tmc_raw_read_async_result buf[0] = %d, retval=%d\n", (int)buf[0], retval);
 		goto exit;
 	}
 
@@ -355,9 +366,15 @@ int tmc_raw_read_async_result(char *msg, __u32 max_len, __u32 *received)
 #endif
 
 	expected_size = le32toh(*(__u32*)&buf[4]);
-	if (expected_size > max_len || data.transferred > expected_size) {
+	if (expected_size > max_len) {
 		retval = -EPROTO; /* more data than requested */
+		printf("tmc_raw_read_async_result max_len = %d, received = %d,  retval=%d\n", max_len, expected_size, retval);
 		goto exit;
+	}
+
+	if (data.transferred > expected_size) {
+		printf("tmc_raw_read_async_result truncate transfer, received = %d, expected = %d\n", data.transferred, expected_size);
+		data.transferred = expected_size;
 	}
 
 	memcpy(msg, data.message + HEADER_SIZE, data.transferred);
@@ -393,6 +410,7 @@ int tmc_raw_read_async_result(char *msg, __u32 max_len, __u32 *received)
 			expected_size -= data.transferred;
 		} while (retval == 0);
 		assert(retval == 1); // must be short packet or ZLP now.
+		printf("is retval = 1? %d\n", retval);
 		retval = 0;
 	}
 exit:
@@ -412,6 +430,7 @@ static int tmc_raw_read(char *msg, __u32 max_len, __u32 *received)
 	int err;
 	__u32 transferred = 0;
 
+again:
 	int rv = tmc_raw_read_async_start(max_len);
 	if (rv < 0) {
 		printf("tmc_raw_read failed to start: errno=%d\n", errno);
@@ -440,6 +459,8 @@ static int tmc_raw_read(char *msg, __u32 max_len, __u32 *received)
 	}
 	if (pfd.revents & (POLLERR|POLLIN)) {
 		rv = tmc_raw_read_async_result( msg, max_len, &transferred);
+		if (rv == -EAGAIN && transferred == 0)
+			goto again;
 		if (rv < 0) {
 			printf("tmc_raw_read failed: rv=%d received=%u\n", rv, transferred);
 		}
@@ -692,6 +713,7 @@ int main () {
   tmc_raw_send("*IDN?\n");
   /* Read and print returned identity string */
   tmc_raw_read(buf,MAX_BL, &received);
+
   puts("*******************************************************************");
   printf("Testing device: *IDN? = %.*s", received, buf);
   show_api_version();

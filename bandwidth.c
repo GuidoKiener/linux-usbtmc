@@ -192,63 +192,77 @@ static int tmc_raw_read_async_start(__u32 max_len)
 	return retval;
 }
 
-int tmc_raw_read_async_result(char *msg, __u32 max_len, __u32 *received) 
+int tmc_raw_read_async_result(char *msg, __u32 max_len, __u32 *received)
 {
 	struct usbtmc_message data;
-	__u32 total = 0;
+	__u64 total = 0;
 	__u32 expected_size = 0;
 	char *buf;
 	int retval;
-	
-	if (!msg) 
+
+	if (!msg)
 		return -EINVAL;
-	
+
 	buf = malloc(BULKSIZE);
 	if (!buf)
 		return -ENOMEM;
-	
+
 	data.message = buf;
 	/* Attention! must be multiple of BULKSIZE otherwise urb data is truncated.
 	 * Note that kernel driver only wants to copy a complete urb.
 	 */
-	data.transfer_size = BULKSIZE; 
+	data.transfer_size = BULKSIZE;
 	data.flags = USBTMC_FLAG_ASYNC; /* async */
+
 	retval = ioctl(fd,USBTMC_IOCTL_READ, &data);
 	if (retval < 0) {
+		printf("tmc_raw_read_async_result USBTMC_IOCTL_READ failed : retval=%d\n", retval);
 		goto exit;
 	}
-	
+
+	if (data.transferred == 0) {
+		//printf("tmc_raw_read_async_result: zlp, retval = %d\n", retval);
+		ioctl(fd,USBTMC_IOCTL_CLEANUP_IO);
+		retval = -EAGAIN;
+		goto exit;
+	}
+
 	if (data.transferred < HEADER_SIZE) {
-		printf("tmc_raw_read: response < HEADER_SIZE\n");
 		retval = -EPROTO;
+		printf("tmc_raw_read_async_result data.transferred = %d, retval=%d\n", data.transferred, retval);
 		goto exit;
 	}
 	data.transferred -= HEADER_SIZE;
 
 	if (buf[0] != 2) {
-		printf("tmc_raw_read: response out of order\n");
-		retval = -EPROTO;
+		retval = -EPROTO; /* response out of order */
+		printf("tmc_raw_read_async_result buf[0] = %d, retval=%d\n", (int)buf[0], retval);
 		goto exit;
 	}
-	
-#if 0 // This sample does not check sequence number here.	
+
+#if 0 // This sample does not check sequence number here.
 	if (memcmp(request,buf,4) != 0) {
 		retval = -EPROTO; /* response out of order */
 		goto exit;
 	}
-#endif	
+#endif
 
 	expected_size = le32toh(*(__u32*)&buf[4]);
-	if (expected_size > max_len || data.transferred > expected_size) {
-		printf("tmc_raw_read: more data than requested \n");
+	if (expected_size > max_len) {
 		retval = -EPROTO; /* more data than requested */
+		printf("tmc_raw_read_async_result max_len = %d, received = %d,  retval=%d\n", max_len, expected_size, retval);
 		goto exit;
 	}
 
-	memcpy(msg, (char*)data.message + HEADER_SIZE, data.transferred);
+	if (data.transferred > expected_size) {
+		//printf("tmc_raw_read_async_result truncate transfer, received = %d, expected = %d\n", data.transferred, expected_size);
+		data.transferred = expected_size;
+	}
+
+	memcpy(msg, data.message + HEADER_SIZE, data.transferred);
 	total = data.transferred;
 	expected_size -= data.transferred;
-	
+
 	if (retval == 0) {
 		// No short packet or ZLP received => ready
 		do {
@@ -280,7 +294,7 @@ int tmc_raw_read_async_result(char *msg, __u32 max_len, __u32 *received)
 		assert(retval == 1); // must be short packet or ZLP now.
 		retval = 0;
 	}
-exit:	
+exit:
 	if (received)
 		*received = (__u32)total;
 
@@ -296,7 +310,8 @@ static int tmc_raw_read(char *msg, __u32 max_len, __u32 *received)
 	int timeout = 2000;
 	int err;
 	__u32 transferred = 0;
-	
+
+again:
 	int rv = tmc_raw_read_async_start(max_len);
 	if (rv < 0) {
 		printf("tmc_raw_read failed to start: errno=%d\n", errno);
@@ -325,6 +340,8 @@ static int tmc_raw_read(char *msg, __u32 max_len, __u32 *received)
 	}
 	if (pfd.revents & (POLLERR|POLLIN)) {
 		rv = tmc_raw_read_async_result( msg, max_len, &transferred);
+		if (rv == -EAGAIN && transferred == 0)
+			goto again;
 		if (rv < 0) {
 			printf("tmc_raw_read failed: rv=%d received=%u\n", rv, transferred);
 		}
@@ -337,10 +354,8 @@ static int tmc_raw_read(char *msg, __u32 max_len, __u32 *received)
 exit:
 	if (received)
 		*received = transferred;
-	
+
 	return rv;
-	
-	
 }
 #else
 static int tmc_raw_read(char *msg, __u32 max_len, __u32 *received) 
