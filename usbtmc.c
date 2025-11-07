@@ -1395,6 +1395,7 @@ static ssize_t usbtmc_read(struct file *filp, char __user *buf,
 	remaining = count;
 	actual = 0;
 
+zlp: // patch by kiener
 	/* Send bulk URB */
 	retval = usb_bulk_msg(data->usb_dev,
 			      usb_rcvbulkpipe(data->usb_dev,
@@ -1412,6 +1413,11 @@ static ssize_t usbtmc_read(struct file *filp, char __user *buf,
 		if (file_data->auto_abort)
 			usbtmc_ioctl_abort_bulk_in(data);
 		goto exit;
+	}
+
+	if (actual == 0) {  // patch by gk
+		dev_err(dev, "Device sent ZLP\n");
+		goto zlp;
 	}
 
 	/* Sanity checks for the header */
